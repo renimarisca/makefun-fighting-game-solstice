@@ -1,24 +1,11 @@
-// Solstice Rumble: Sky Totems — make.fun hand-in entrypoint (account 2, @reni).
-// Written for this entry by Reni Marisca, 2026-11-29. Node 22, stdlib only.
-//
-// What it does:
-//   1. Copies this repo's game/ and screenshots/ into /output (or
-//      MAKEFUN_OUTPUT_DIR when set, for local runs), WITHOUT ever deleting
-//      the output directory itself — it creates it recursively, then clears
-//      only its previous contents file by file, so a stray path can never
-//      wipe something outside the hand-in.
-//   2. Writes /output/dossier.json with the vendored make.fun library
-//      (vendor/makefun-game.ts), which validates the entry against the
-//      scorer's caps (game size, file count, screenshot count/size).
-//   3. Prints a short human-readable build summary (game files, total bytes,
-//      screenshot list, dossier size) and exits 0 on success, 1 on refusal.
-//
-// Run locally:  mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
-// Serve to play:  node serve.ts   ->  http://localhost:8080
-// (serve.ts is a separate file on purpose: the hand-in path never serves.)
+// Solstice Rumble: Sky Totems — the hand-in program (Node 22, standard library only).
+// It copies game/ and screenshots/ from beside this file to /output and writes
+// /output/dossier.json with the vendored make.fun library, as the kit's starter does.
+// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
+//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { closeSync, lstatSync as lstat2, openSync, readSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
@@ -27,20 +14,15 @@ import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTE
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-// --- safe output prep: create the dir, then clear only its CONTENTS ---
 mkdirSync(out, { recursive: true });
-for (const entry of readdirSync(out)) {
-  rmSync(join(out, entry), { recursive: true, force: true });
-}
-
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
 mkdirSync(join(out, 'screenshots'), { recursive: true });
 if (existsSync(join(here, 'screenshots'))) cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
 
-// The scorer's own caps (reference/gate.json): only text_max_bytes shapes the
-// bytes; the others refuse an entry the scorer would refuse (more than 4
-// screenshots or one over 256 KiB; more than 993 files in game/ or 48 MiB of
-// game files, in all, or a path under game/ over 1000 bytes).
+// The scorer's own caps (reference/gate.json): only text_max_bytes shapes the bytes; the others refuse an entry the
+// scorer would refuse (more than 4 screenshots or one over 256 KiB; more than 993 files in game/ or 48 MiB of game
+// files, in all, or a path under game/ over 1000 bytes: game/ counts beside /output's own 1000-entry cap, its
+// screenshots/ and dossier.json).
 const caps: DossierCaps = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
@@ -49,41 +31,16 @@ const caps: DossierCaps = {
   game_path_max_bytes: 1000,
 };
 try {
-  writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
+  writeFileSync(
+    join(out, 'dossier.json'),
+    buildDossier(out, caps),
+  );
 } catch (err) {
   if (!(err instanceof DossierError)) throw err;
+  // buildDossier stops at its first refusal; print every one, each path with the cap it is over, and exit 1. The
+  // grader keeps a run's output from you, so a local run (above) is where you read this before you submit.
   console.error(refusalReport(out, 'game', caps, err));
   process.exitCode = 1;
-}
-
-if (process.exitCode !== 1) {
-  // --- real post-build summary behaviour: count what was handed in ---
-  const gameFiles = walkFiles(join(out, 'game'));
-  const gameBytes = gameFiles.reduce((sum, f) => sum + statSync(f).size, 0);
-  const shots = existsSync(join(out, 'screenshots'))
-    ? readdirSync(join(out, 'screenshots')).filter((n) => !n.startsWith('.')).sort()
-    : [];
-  const dossierBytes = statSync(join(out, 'dossier.json')).size;
-  console.log('Solstice Rumble: Sky Totems — hand-in built OK');
-  console.log(`  output:      ${out}`);
-  console.log(`  game files:  ${gameFiles.length} files, ${gameBytes.toLocaleString('en-US')} bytes`);
-  console.log(`  index.html:  ${statSync(join(out, 'game', 'index.html')).size.toLocaleString('en-US')} bytes`);
-  console.log(`  screenshots: ${shots.length > 0 ? shots.join(', ') : '(none)'}`);
-  console.log(`  dossier:     dossier.json, ${dossierBytes.toLocaleString('en-US')} bytes`);
-}
-
-function walkFiles(dir: string): string[] {
-  const found: string[] = [];
-  const stack = [dir];
-  while (stack.length > 0) {
-    const d = stack.pop()!;
-    for (const e of readdirSync(d, { withFileTypes: true })) {
-      const p = join(d, e.name);
-      if (e.isDirectory()) stack.push(p);
-      else if (e.isFile()) found.push(p);
-    }
-  }
-  return found;
 }
 
 // ---- dossier refusals: this block is the same in every make.fun game and app kit's main.ts ----
@@ -100,7 +57,7 @@ function dossierRefusals(dir: string, root: 'game' | 'app', caps: DossierCaps): 
   const cap = (k: 'max_files' | 'max_bytes' | 'path_max_bytes'): number | undefined => (caps as unknown as Record<string, number | undefined>)[`${root}_${k}`];
   const isDirectory = (path: string): boolean => {
     try {
-      return lstat2(path).isDirectory();
+      return lstatSync(path).isDirectory();
     } catch {
       return false;
     }
@@ -114,6 +71,7 @@ function dossierRefusals(dir: string, root: 'game' | 'app', caps: DossierCaps): 
     }
   };
 
+  // The tree, walked as buildDossier walks it: every file, directory and link is an entry, and the files' sizes are summed.
   const treeDir = join(dir, root);
   const maxEntries = cap('max_files') ?? Infinity;
   const maxTreeBytes = cap('max_bytes') ?? Infinity;
@@ -123,6 +81,7 @@ function dossierRefusals(dir: string, root: 'game' | 'app', caps: DossierCaps): 
     const files: { path: string; bytes: number }[] = [];
     const directories: string[] = [];
     const longPaths: string[] = [];
+    // The entries in each directory at the tree's root, at any depth: where a count over the cap comes from.
     const under = new Map<string, number>();
     let entries = 0;
     const stack = [''];
@@ -157,9 +116,10 @@ function dossierRefusals(dir: string, root: 'game' | 'app', caps: DossierCaps): 
     const index = files.find((f) => f.path === 'index.html');
     if (directories.includes('index.html')) found.push(`dossier: ${root}/index.html is a directory, not the page`);
     else if (index === undefined) found.push(`dossier: ${root}/index.html is missing (the page a browser opens, at ${root}/'s root)`);
-    else if (index.bytes > INDEX_HTML_MAX_BYTES) found.push(`dossier cap: ${root}/index.html is ${n(index.bytes)} bytes (max ${n(maxPathBytes)})`);
+    else if (index.bytes > INDEX_HTML_MAX_BYTES) found.push(`dossier cap: ${root}/index.html is ${n(index.bytes)} bytes (max ${n(INDEX_HTML_MAX_BYTES)})`);
   }
 
+  // screenshots/: its plain files whose names do not start with '.', in name order, as buildDossier reads them.
   const shotsDir = join(dir, 'screenshots');
   const maxShots = Math.min(caps.screenshots?.max ?? DOSSIER_MAX_IMAGES, DOSSIER_MAX_IMAGES);
   const maxShotBytes = Math.min(caps.screenshots?.max_bytes ?? DOSSIER_MAX_BYTES, DOSSIER_MAX_BYTES);
